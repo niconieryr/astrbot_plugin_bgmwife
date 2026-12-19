@@ -201,6 +201,9 @@ class WifePlugin(LibraryMixin, Star):
         self._cleanup_previews = {}
         self._daily_cleanup_task = None
         self._refresh_lock = asyncio.Lock()
+        self._cover_slots = asyncio.Semaphore(3)
+        self._cover_tasks = {}
+        self._retry_after = {}
         self._import_task = self._preview = None
         self._job = {"running": False}
         self._register_web_apis()
@@ -832,33 +835,35 @@ class WifePlugin(LibraryMixin, Star):
         text = self._say("query", 昵称=owner, **self._wife_values(img))
         yield self._plain(event.chain_result(await self._build_chain(text, img)))
 
-    async def _load_wife_pool(self, refresh=True):
-        return self.snapshot.pool
-
     async def _wife_pool_for_draw(self):
         return self.snapshot.draw
 
     @staticmethod
     def _pick_wife(pool, exclude_key=None):
         # The first choice always has exactly one entry per eligible character.
-        keys = [k for k in pool if k != exclude_key]
-        if not keys:
+        if not pool or (len(pool) == 1 and exclude_key in pool):
             return None
-        return random.choice(pool[random.choice(keys)])
+        keys = pool.keys_tuple if hasattr(pool, "keys_tuple") else list(pool)
+        key = random.choice(keys)
+        if key == exclude_key:
+            # Redistribute only the excluded outcome, without an unbounded retry loop.
+            key = random.choice([k for k in keys if k != exclude_key])
+        return random.choice(pool[key])
 
     async def _wife_pool_keys(self):
-        return set(self.snapshot.draw)
+        return self.snapshot.draw.keys()
 
     def _parse_wife_name(self, img):
         return split_wife_key(wife_key(img))
 
     def _local_image_path(self, img):
-        return self.snapshot.paths.get(img)
+        return self.snapshot.paths.get(self.snapshot.resolve(img))
 
     def _image_source(self, img):
         return self._local_image_path(img), None
 
     async def _build_image_component(self, img):
+        await self._ensure_cover(img)
         path = self._local_image_path(img)
         if not path:
             return None
@@ -1037,7 +1042,9 @@ class WifePlugin(LibraryMixin, Star):
         for item in items:
             img = item.get("img")
             if img and img not in sources:
-                sources[img] = self._image_source(img)
+                source = self._image_source(img)
+                if any(source):
+                    sources[img] = source
         thumbs = await self.thumbs.load(sources)
         for item in items:
             item.pop("key", None)
@@ -1045,10 +1052,7 @@ class WifePlugin(LibraryMixin, Star):
 
     async def _wife_images_by_key(self) -> dict[str, str]:
         """{角色键: 图片标识}，用图片池把图鉴里的角色对应回一张图片；同一角色取第一张"""
-        images = {}
-        for img in await self._load_wife_pool(refresh=False):
-            images.setdefault(wife_key(img), img)
-        return images
+        return self.snapshot.first
 
     @staticmethod
     def _page_arg(arg: str) -> int:
@@ -1153,6 +1157,7 @@ class WifePlugin(LibraryMixin, Star):
 
         # 锁内只收集回复、出锁后统一发送，避免持锁等待消息发送
         replies = []
+        earned = None
         async with self.get_group_lock(gid):
             grp = self.records["ntr"].setdefault(gid, {})
             rec = grp.get(uid, {"date": today, "count": 0})
@@ -1231,13 +1236,7 @@ class WifePlugin(LibraryMixin, Star):
                     replies.append(self._plain(event.chain_result(success)))
                     if cancel_msg:
                         replies.append(event.plain_result(cancel_msg))
-                    replies.append(
-                        self._plain(
-                            event.chain_result(
-                                await self._build_wife_message(img, nick, notes)
-                            )
-                        )
-                    )
+                    earned = (img, nick, notes)
                 else:
                     remaining = self.ntr_max - rec["count"]
                     fail = self._say("ntr_fail", 昵称=nick, 剩余次数=remaining)
@@ -1245,6 +1244,8 @@ class WifePlugin(LibraryMixin, Star):
                         fail += "\n" + self._say("streak_fail", 连续次数=streak)
                     replies.append(event.plain_result(fail))
 
+        if earned:
+            replies.append(self._plain(event.chain_result(await self._build_wife_message(*earned))))
         for reply in replies:
             yield reply
 
@@ -1269,6 +1270,7 @@ class WifePlugin(LibraryMixin, Star):
         picked = self.parse_at_target(event)
 
         replies = []
+        earned = None
         async with self.get_group_lock(gid):
             grp = self.records["revenge"].get(gid, {})
             rec = grp.get(uid)
@@ -1340,18 +1342,14 @@ class WifePlugin(LibraryMixin, Star):
                     )
                     if cancel_msg:
                         replies.append(event.plain_result(cancel_msg))
-                    replies.append(
-                        self._plain(
-                            event.chain_result(
-                                await self._build_wife_message(img, nick, notes)
-                            )
-                        )
-                    )
+                    earned = (img, nick, notes)
                 else:
                     replies.append(
                         event.plain_result(self._say("revenge_fail", 昵称=nick))
                     )
 
+        if earned:
+            replies.append(self._plain(event.chain_result(await self._build_wife_message(*earned))))
         for reply in replies:
             yield reply
 
@@ -1384,6 +1382,7 @@ class WifePlugin(LibraryMixin, Star):
 
         pool = await self._wife_pool_for_draw()
         replies = []
+        earned = None
         # 次数检查、自增与更换老婆在同一临界区内完成，避免并发绕过每日上限
         async with self.get_group_lock(gid):
             recs = self.records["change"].setdefault(gid, {})
@@ -1427,14 +1426,10 @@ class WifePlugin(LibraryMixin, Star):
                     notes = self._new_wife_notes(gid, cfg, uid, nick, img, today)
                     if cancel_msg:
                         replies.append(event.plain_result(cancel_msg))
-                    replies.append(
-                        self._plain(
-                            event.chain_result(
-                                await self._build_wife_message(img, nick, notes)
-                            )
-                        )
-                    )
+                    earned = (img, nick, notes)
 
+        if earned:
+            replies.append(self._plain(event.chain_result(await self._build_wife_message(*earned))))
         for reply in replies:
             yield reply
 
@@ -1875,7 +1870,7 @@ class WifePlugin(LibraryMixin, Star):
         arg = self._command_arg(event, "清理图鉴").strip(TRAILING_PUNCT)
         confirmed = arg == CONFIRM_WORD
         # 以现在能拿到的图片列表为准；拿不到列表时无从判断，什么都不做
-        pool_keys = {wife_key(img) for img in await self._load_wife_pool()} - {""}
+        pool_keys = await self._wife_pool_keys()
         if not pool_keys:
             yield event.plain_result(
                 "拿不到图片列表，没法判断哪些是旧记录，请稍后再试~"
@@ -2084,15 +2079,14 @@ class WifePlugin(LibraryMixin, Star):
             # 群多的时候让出事件循环，不卡住群里的指令
             await asyncio.sleep(0)
         groups.sort(key=lambda group: -group["wives_today"])
-        pool = await self._load_wife_pool(refresh=False)
         return json_response(
             {
                 "today": today,
                 "theme": self.panel_theme,
                 "groups": groups,
                 "pool": {
-                    "images": sum(not img.endswith("/pending") for img in pool),
-                    "characters": len({wife_key(img) for img in pool} - {""}),
+                    "images": self.snapshot.images,
+                    "characters": len(self.snapshot.draw),
                     "local": True,
                 },
             }
@@ -2144,8 +2138,9 @@ class WifePlugin(LibraryMixin, Star):
     async def web_pool(self):
         """图库里的角色，可以搜索，带分页；只用手上已有的图片列表，不联网"""
         return json_response(
-            pool_page(
-                await self._load_wife_pool(refresh=False),
+            await asyncio.to_thread(
+                pool_page,
+                self.snapshot,
                 request.query.get("q", ""),
                 request.query.get("page", 1, type=int),
                 request.query.get("size", 30, type=int),
@@ -2168,7 +2163,7 @@ class WifePlugin(LibraryMixin, Star):
         allowed = self.snapshot.paths
         sources = {}
         for img in wanted:
-            if img in allowed:
+            if self.snapshot.resolve(img) in allowed:
                 source = self._image_source(img)
                 # 未配图时不去取，页面上显示占位
                 if any(source):
@@ -2374,7 +2369,7 @@ class WifePlugin(LibraryMixin, Star):
         gid = self._web_group_id(body.get("gid"))
         token = body.get("token")
         # 以现在能拿到的图片列表为准；拿不到列表时无从判断，什么都不做
-        pool_keys = {wife_key(img) for img in await self._load_wife_pool()} - {""}
+        pool_keys = await self._wife_pool_keys()
         if not pool_keys:
             raise PanelError("无法获取图片列表，无法判断哪些是旧记录，请稍后重试", 503)
 
@@ -2459,13 +2454,13 @@ class WifePlugin(LibraryMixin, Star):
 
     async def _prune_thumbs(self):
         """清理不再使用的本地缩略图。"""
-        pool = self.snapshot.paths
+        pool = self.snapshot.paths.copy()
         if not pool:
             return
 
         def prune() -> int:
             return self.thumbs.prune(
-                {img: self._local_image_path(img) for img in pool}
+                pool
             )
 
         removed = await asyncio.to_thread(prune)
@@ -2475,6 +2470,11 @@ class WifePlugin(LibraryMixin, Star):
     async def terminate(self):
         """停用后不接受新请求，终止本次导入，已写入角色会保留。"""
         self._closed = True
+        tasks = list(self._cover_tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         for name in ("_daily_cleanup_task", "_import_task"):
             task = getattr(self, name, None)
             if task and not task.done():

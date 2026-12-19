@@ -78,12 +78,14 @@ def migrate(images, cache, dest, groups=None):
                     index[original] = key + "/" + filename
     snap = catalog.snapshot()
     stats = snap.page("", "", 1)
+    with catalog.connect() as c:
+        matched = c.execute("SELECT count(bgm) FROM roles").fetchone()[0]
     result = dict(
         groups=len(rows),
         images=stats["images"],
         roles=stats["counts"],
-        eligible_images=len(snap.pool),
-        matched=sum(bool(i["bgm"]) for i in snap.items.values()),
+        eligible_images=snap.images,
+        matched=matched,
     )
     if groups:
         result["assignments"] = migrate_groups(groups, dest, index)

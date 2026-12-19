@@ -1,6 +1,5 @@
 """Local identities, credits and artwork. An image reference never determines gender."""
 
-import collections
 import hashlib
 import io
 import json
@@ -76,6 +75,9 @@ class Catalog:
             CREATE TABLE IF NOT EXISTS subjects(
                 sid INTEGER, id TEXT REFERENCES roles(id), title TEXT, PRIMARY KEY(sid,id)
             );
+            CREATE TABLE IF NOT EXISTS archive_info (name TEXT PRIMARY KEY, report TEXT);
+            CREATE INDEX IF NOT EXISTS page_order ON roles(gender,work,name,id);
+            CREATE INDEX IF NOT EXISTS credits ON subjects(id);
             CREATE TABLE IF NOT EXISTS legacy(
                 original TEXT PRIMARY KEY, id TEXT REFERENCES roles(id), file TEXT
             );
@@ -185,76 +187,151 @@ class Catalog:
             )
 
     def snapshot(self):
-        items = {}
+        # Keep descriptions, aliases and credits on disk even for a six-figure catalog.
+        snap = Snapshot(self)
         with self.connect() as c:
             c.execute("BEGIN")
-            for r in c.execute("SELECT * FROM roles ORDER BY work,name"):
-                info = json.loads(r["details"])
-                items[r["id"]] = dict(
-                    key=r["id"],
+            report = c.execute(
+                "SELECT report FROM archive_info WHERE name='latest'"
+            ).fetchone()
+            snap.archive = json.loads(report[0]) if report else {}
+            for key, title, name, cid in c.execute(
+                "SELECT id,work,name,bgm FROM roles WHERE gender='female' ORDER BY work='',work,name,id"
+            ):
+                snap.labels[key] = (name, title)
+                snap.bgm[key] = cid
+                snap.draw[key] = [key + "/pending"]
+            for key, filename, origin in c.execute(
+                "SELECT id,file,origin FROM images ORDER BY origin='bangumi',file"
+            ):
+                if not (self.blobs / filename).is_file():
+                    continue
+                snap.add_art(key, filename, origin)
+        snap.draw.keys_tuple = tuple(snap.draw)
+        snap.source_count = len({work for _, work in snap.labels.values() if work})
+        return snap
+
+    def save_cover(self, key, cid, data):
+        """The role may have been updated by an administrator during download."""
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if not c.execute(
+                "SELECT 1 FROM roles WHERE id=? AND bgm=? AND gender='female'",
+                (key, cid),
+            ).fetchone():
+                return None
+            for filename, origin in c.execute(
+                "SELECT file,origin FROM images WHERE id=? ORDER BY origin='bangumi',file",
+                (key,),
+            ):
+                if (self.blobs / filename).is_file():
+                    return filename, origin
+            filename = self.store(data)
+            c.execute(
+                "INSERT OR IGNORE INTO images VALUES(?,?,?)", (key, filename, "bangumi")
+            )
+            return filename, "bangumi"
+
+    def records(self, status, query, page):
+        where = ["1"]
+        params = []
+        if status:
+            where.append("gender=?")
+            params.append(status)
+        if query:
+            where.append("""(instr(lower(name || ' ' || work || ' ' || ifnull(bgm,'') || ' ' ||
+                ifnull(json_extract(details,'$.cn'),'') || ' ' ||
+                ifnull(json_extract(details,'$.original'),'') || ' ' ||
+                ifnull(json_extract(details,'$.aliases'),'')), lower(?)) OR
+                EXISTS (SELECT 1 FROM subjects WHERE subjects.id=roles.id AND instr(lower(title),lower(?))))""")
+            params.extend([query, query])
+        clauses = " AND ".join(where)
+        with self.connect() as c:
+            c.execute("BEGIN")
+            counts = dict(
+                c.execute("SELECT gender,count(*) FROM roles GROUP BY gender")
+            )
+            total = c.execute(
+                "SELECT count(*) FROM roles WHERE " + clauses, params
+            ).fetchone()[0]
+            pages = max(1, (total + 23) // 24)
+            page = min(max(1, page), pages)
+            items = []
+            for r in c.execute(
+                "SELECT * FROM roles WHERE "
+                + clauses
+                + " ORDER BY work,name,id LIMIT 24 OFFSET ?",
+                [*params, (page - 1) * 24],
+            ):
+                key = r["id"]
+                item = dict(
+                    key=key,
                     name=r["name"],
                     work=r["work"],
                     gender=r["gender"],
                     bgm=r["bgm"],
-                    info=info,
+                    info=json.loads(r["details"]),
                     photos=[],
                     covers=[],
-                    subjects=[],
+                    subjects=[
+                        t
+                        for (t,) in c.execute(
+                            "SELECT title FROM subjects WHERE id=?", (key,)
+                        )
+                    ],
                 )
-            for r in c.execute("SELECT * FROM subjects"):
-                items[r["id"]]["subjects"].append(r["title"])
-            for r in c.execute("SELECT * FROM images ORDER BY file"):
-                if (self.blobs / r["file"]).is_file():
-                    target = "covers" if r["origin"] == "bangumi" else "photos"
-                    items[r["id"]][target].append(r["id"] + "/" + r["file"])
-        return Snapshot(items, self.blobs)
+                for f, origin in c.execute(
+                    "SELECT file,origin FROM images WHERE id=? ORDER BY file", (key,)
+                ):
+                    if (self.blobs / f).is_file():
+                        item["covers" if origin == "bangumi" else "photos"].append(
+                            key + "/" + f
+                        )
+                items.append(item)
+        return dict(items=items, page=page, pages=pages, total=total, counts=counts)
+
+
+class DrawPool(dict):
+    """Membership is fixed per snapshot. Artwork can arrive after the first draw."""
+
+    keys_tuple = ()
 
 
 class Snapshot:
-    """Build once per catalog change. The hot path uses only in-memory lookups."""
-
-    def __init__(self, items, blobs):
-        self.items = items
-        self.paths = {}
-        self.draw = {}
-        self.pool = []
+    def __init__(self, catalog):
+        self.catalog = catalog
         self.labels = {}
-        for key, item in items.items():
-            self.labels[key] = (item["name"], item["work"])
-            refs = item["photos"] + item["covers"]
-            for ref in refs:
-                self.paths[ref] = str(blobs / ref.split("/", 1)[1])
-            if item["gender"] == "female":
-                # Text-only characters also participate; no remote call at draw time.
-                self.draw[key] = item["photos"] or item["covers"] or [key + "/pending"]
-                self.pool.extend(self.draw[key])
+        self.bgm = {}
+        self.paths = {}
+        self.draw = DrawPool()
+        self.first = {}
+        self.local = set()
+        self.images = 0
+
+    def add_art(self, key, filename, origin):
+        ref = key + "/" + filename
+        self.paths[ref] = str(self.catalog.blobs / filename)
+        if key not in self.draw or (origin == "bangumi" and key in self.local):
+            return
+        refs = self.draw[key] if key in self.first else []
+        if origin != "bangumi" and key not in self.local:
+            self.local.add(key)
+            self.images -= len(refs)
+            refs = []
+        if ref not in refs:
+            self.draw[key] = [*refs, ref]
+            self.first[key] = self.draw[key][0]
+            self.images += 1
+
+    def resolve(self, img):
+        if isinstance(img, str) and img.endswith("/pending"):
+            return self.first.get(img.partition("/")[0])
+        return img
 
     def page(self, status, query, page):
-        candidates = [
-            v
-            for v in self.items.values()
-            if (not status or v["gender"] == status)
-            and query.casefold()
-            in " ".join(
-                [
-                    v["name"],
-                    v["work"],
-                    str(v["bgm"] or ""),
-                    *v["subjects"],
-                    v["info"].get("cn", ""),
-                    v["info"].get("original", ""),
-                    *v["info"].get("aliases", []),
-                ]
-            ).casefold()
-        ]
-        pages = max(1, (len(candidates) + 23) // 24)
-        page = min(max(1, page), pages)
         return dict(
-            items=candidates[(page - 1) * 24 : page * 24],
-            page=page,
-            pages=pages,
-            total=len(candidates),
-            counts=dict(collections.Counter(i["gender"] for i in self.items.values())),
+            self.catalog.records(status, query, page),
             images=len(self.paths),
-            missing=sum(v[0].endswith("/pending") for v in self.draw.values()),
+            archive=self.archive,
+            missing=len(self.draw) - len(self.first),
         )

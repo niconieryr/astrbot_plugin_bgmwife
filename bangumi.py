@@ -9,7 +9,7 @@ import aiohttp
 
 from .catalog import MAX_BYTES
 
-UA = "niconieryr/astrbot_plugin_bgmwife/2.6.0 (https://github.com/niconieryr/astrbot_plugin_bgmwife)"
+UA = "niconieryr/astrbot_plugin_bgmwife/2.7.0 (https://github.com/niconieryr/astrbot_plugin_bgmwife)"
 
 
 def parse_id(value, kind="subject"):
@@ -35,7 +35,7 @@ def profile(d):
         else []
     )
     sex = d.get("gender")
-    if d.get("type") != 1 or sex not in ("female", "male"):
+    if sex not in ("female", "male"):
         sex = "unknown"
     images = d.get("images") or {}
     return dict(
@@ -94,7 +94,7 @@ class Bangumi:
         if int(d["id"]) != sid:
             raise ValueError("作品编号不匹配")
         roles = await self.fetch(url + "/characters")
-        ids = list(dict.fromkeys(int(v["id"]) for v in roles if v.get("type") == 1))
+        ids = list(dict.fromkeys(int(v["id"]) for v in roles))
         return dict(
             id=sid, title=d.get("name_cn") or d["name"], original=d["name"], ids=ids
         )

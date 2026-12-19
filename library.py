@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import time
 
 from astrbot.api import logger
 from astrbot.api.web import json_response, request
@@ -14,7 +15,7 @@ from .panel import PanelError
 
 class LibraryMixin:
     def _install_snapshot(self, snapshot):
-        storage.ROLE_LABELS.update(snapshot.labels)
+        storage.ROLE_LABELS = snapshot.labels
         self.snapshot = snapshot
 
     def _client(self):
@@ -24,8 +25,57 @@ class LibraryMixin:
         async with self._refresh_lock:
             self._install_snapshot(await asyncio.to_thread(self.catalog.snapshot))
 
+    async def _fetch_cover(self, key, cid):
+        try:
+            async with self._cover_slots, asyncio.timeout(12):
+                if self._closed or key in self.snapshot.first:
+                    return
+                async with self._client() as client:
+                    info = await client.character(cid)
+                    if not info.get("image") or info.get("gender") == "male":
+                        self._retry_after[key] = time.monotonic() + 86400
+                        return
+                    data = await client.picture(info["image"])
+            async with self._refresh_lock:
+                if self._closed or key in self.snapshot.first:
+                    return
+                saved = await asyncio.to_thread(self.catalog.save_cover, key, cid, data)
+                if saved:
+                    self.snapshot.add_art(key, *saved)
+                    self._retry_after.pop(key, None)
+        except Exception as exc:
+            self._retry_after[key] = time.monotonic() + 300
+            logger.warning(
+                f"Bangumi #{cid} 配图暂不可用，保留文字结果 ({type(exc).__name__})"
+            )
+        finally:
+            self._cover_tasks.pop(key, None)
+
+    async def _ensure_cover(self, img):
+        # Only outbound single-character messages trigger network I/O.
+        if not isinstance(img, str) or not img.endswith("/pending") or self._closed:
+            return
+        key = img.partition("/")[0]
+        cid = self.snapshot.bgm.get(key)
+        if (
+            not cid
+            or key in self.snapshot.first
+            or time.monotonic() < self._retry_after.get(key, 0)
+        ):
+            return
+        task = self._cover_tasks.get(key)
+        if task is None:
+            task = asyncio.create_task(self._fetch_cover(key, cid))
+            self._cover_tasks[key] = task
+        # A cancelled message must not cancel the download for other groups.
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=7)
+        except TimeoutError:
+            pass
+
     async def web_local(self):
-        result = self.snapshot.page(
+        result = await asyncio.to_thread(
+            self.snapshot.page,
             request.query.get("gender", "female"),
             request.query.get("q", "")[:80],
             request.query.get("page", 1, type=int),
@@ -111,31 +161,12 @@ class LibraryMixin:
                         if info["gender"] != "female":
                             job[info["gender"]] += 1
                             continue
-                        cover = None
-                        if info["image"] and not await asyncio.to_thread(
-                            self.catalog.has_art, cid
-                        ):
-                            try:
-                                cover = await client.picture(info["image"])
-                            except ValueError:
-                                pass
-                        try:
-                            await asyncio.to_thread(
-                                self.catalog.import_role,
-                                subject["id"],
-                                subject["title"],
-                                info,
-                                cover,
-                            )
-                        except (ValueError, SyntaxError, OSError):
-                            if not cover:
-                                raise
-                            await asyncio.to_thread(
-                                self.catalog.import_role,
-                                subject["id"],
-                                subject["title"],
-                                info,
-                            )
+                        await asyncio.to_thread(
+                            self.catalog.import_role,
+                            subject["id"],
+                            subject["title"],
+                            info,
+                        )
                         job["female"] += 1
                         if not await asyncio.to_thread(self.catalog.has_art, cid):
                             job["missing"].append(cid)

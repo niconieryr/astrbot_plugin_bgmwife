@@ -117,14 +117,17 @@ def _progress(label: str, keys, pool_keys) -> tuple[str, dict, int]:
     have = sum(1 for key in keys if key in pool_keys)
     total = len(pool_keys)
     percent = have / total * 100
+    # One unlock in a six-figure catalog should remain visible in the percentage.
+    precision = 4 if 0 < percent < 0.1 or 99.9 < percent < 100 else 1
+    formatted = f"{percent:.{precision}f}"
     card = {
         "label": label,
         "count": have,
         "total": total,
-        "percent": f"{percent:.1f}",
-        "width": round(percent, 1),
+        "percent": formatted,
+        "width": round(percent, precision),
     }
-    text = f"{label} {have} / {total} 位（{percent:.1f}%）"
+    text = f"{label} {have} / {total} 位（{formatted}%）"
     return text, card, len(keys) - have
 
 

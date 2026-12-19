@@ -275,39 +275,31 @@ def member_gallery(
     }
 
 
-def pool_page(pool: list[str], query, page, size) -> dict:
-    """图片池里的角色（同一角色的多张图并成一格），按作品、角色名排列
-
-    query: 搜索词，在「作品 + 角色名」里找，忽略大小写、全半角和空白。
-    """
-    groups: dict[str, dict] = {}
-    for img in pool:
-        key = wife_key(img)
-        if not key:
-            continue
-        entry = groups.get(key)
-        if entry is None:
-            groups[key] = _wife_item(key, img, count=1)
-        else:
-            entry["count"] += 1
-    items = sorted(
-        groups.values(), key=lambda e: (not e["source"], e["source"], e["name"])
-    )
+def pool_page(snapshot, query, page, size):
+    """Only materialise the visible page. Browsing never downloads artwork."""
     needle = normalize_name(query[:MAX_QUERY]) if isinstance(query, str) else ""
+    draw = snapshot.draw
+    keys = draw.keys_tuple
     if needle:
-        items = [e for e in items if needle in normalize_name(e["source"] + "!" + e["name"])]
+        keys = [k for k in keys if needle in normalize_name(
+                (snapshot.labels[k][1] or "") + "!" + snapshot.labels[k][0])]
     size = clamp_int(size, 30, 1, MAX_PAGE_SIZE)
-    pages = max(1, (len(items) - 1) // size + 1)
+    pages = max(1, (len(keys) - 1) // size + 1)
     page = clamp_int(page, 1, 1, pages)
     start = (page - 1) * size
+    items = []
+    for key in keys[start:start+size]:
+        refs = draw[key]
+        pending = refs[0].endswith("/pending")
+        items.append(_wife_item(key, None if pending else refs[0], count=0 if pending else len(refs)))
     return {
-        "images": sum(not img.endswith("/pending") for img in pool),
-        "characters": len(groups),
-        "sources": len({e["source"] for e in groups.values() if e["source"]}),
-        "matched": len(items),
+        "images": snapshot.images,
+        "characters": len(draw),
+        "sources": snapshot.source_count,
+        "matched": len(keys),
         "page": page,
         "pages": pages,
-        "items": items[start : start + size],
+        "items": items,
     }
 
 

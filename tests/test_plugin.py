@@ -742,11 +742,17 @@ class PluginCase(unittest.IsolatedAsyncioTestCase):
             self.set_pool()
 
     def set_pool(self):
-        draw = {}
+        from astrbot_plugin_bgmwife.catalog import DrawPool
+        draw = DrawPool()
         for img in self.mock_images:
             draw.setdefault(storage.wife_key(img), []).append(img)
-        self.plugin.snapshot = types.SimpleNamespace(pool=self.mock_images, draw=draw,
-                                                     paths=dict.fromkeys(self.mock_images))
+        labels = {k:storage.split_wife_key(k) for k in draw}
+        draw.keys_tuple = tuple(sorted(draw, key=lambda k:(not labels[k][1], labels[k][1] or "", labels[k][0])))
+        self.plugin.snapshot = types.SimpleNamespace(
+            images=len(self.mock_images), draw=draw, labels=labels,
+            source_count=len({work for _,work in labels.values() if work}),
+            first={k:v[0] for k,v in draw.items()}, resolve=lambda ref:ref,
+            paths=dict.fromkeys(self.mock_images))
 
     def write_wives(self, wives: dict):
         """{用户: 图片标识} -> 今天的老婆记录"""

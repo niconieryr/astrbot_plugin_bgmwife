@@ -121,11 +121,12 @@ function pager(page, pages, go) {
 /** 收集进度的文字：有图片列表时是「已有 / 总数」，没有时只有已有的数量 */
 function progressParts(progress) {
   const percent = progress.total ? (progress.count / progress.total) * 100 : 0;
+  const precision = (percent > 0 && percent < 0.1) || (percent > 99.9 && percent < 100) ? 4 : 1;
   return {
     value: progress.total ? `${progress.count} / ${progress.total}` : `${progress.count}`,
     percent,
     note: [
-      progress.total ? `${percent.toFixed(1)}%` : "",
+      progress.total ? `${percent.toFixed(precision)}%` : "",
       progress.gone ? `另有 ${progress.gone} 位已不在图库` : "",
     ]
       .filter(Boolean)
@@ -464,11 +465,10 @@ function header() {
   let meta = "";
   if (overview) {
     const pool = overview.pool;
-    const source = "本地图库";
     meta =
       `今天是 ${overview.today} · ` +
       (pool.characters
-        ? `抽老婆使用${source}：${pool.characters} 位角色、${pool.images} 张图片`
+        ? `可抽 ${pool.characters} 位角色 · 已有 ${pool.images} 张本地图`
         : "还没有可抽取的角色");
   }
   const selectTab = (id) => {
@@ -1044,7 +1044,7 @@ function poolView() {
     body = h(
       "div",
       { class: "grid" },
-      pool.items.map((item) => wifeCard(item, { corner: item.count > 1 ? `${item.count} 张` : "" })),
+      pool.items.map((item) => wifeCard(item, { corner: !item.count ? "抽中配图" : item.count > 1 ? `${item.count} 张` : "" })),
     );
   }
   return h(
@@ -1078,7 +1078,10 @@ function localView() {
   });
   return h("div", null,
     h("div", {class:"panel"},
-      secTitle("角色库", page ? page.images + " 张本地图片 · " + page.missing + " 位待配图" : ""),
+      secTitle("角色库", page ? page.images + " 张本地图片 · " + page.missing + " 位未缓存" : ""),
+      page?.archive?.archive_female && h("p", {class:"hint"}, "Bangumi 归档 " +
+        (page.archive.archive.match(/\d{4}-\d{2}-\d{2}/)?.[0] || page.archive.archive) +
+        " · " + page.archive.archive_female + " 位女角色，另保留已核实的本地角色。"),
       h("div", {class:"row"}, tabs.map(([id, label]) => button(
         label + " " + (counts[id] || 0), () => {
           state.gender = id;
@@ -1086,13 +1089,13 @@ function localView() {
           loadLocal(1);
         }, state.gender === id ? "primary" : ""))),
       h("div", {class:"mt"}, search),
-      h("p", {class:"hint mt"}, "每位女角色占一个抽取名额。先等概率抽角色，再从该角色的本地图片中随机选一张。未核实和已排除的条目不参与抽取或图鉴。")),
+      h("p", {class:"hint mt"}, "每位女角色占一个抽取名额。先等概率抽角色，再从该角色的本地图片中随机选一张。没有本地图时首次抽中才下载缓存。未核实和已排除的条目不参与抽取或图鉴。")),
     !page ? h("div", {class:"empty"}, "加载中…") :
     !page.items.length ? h("div", {class:"empty"}, "没有匹配的角色") :
       h("div", {class:"grid"}, page.items.map(role => {
         const refs = [...role.photos, ...role.covers];
         return wifeCard({name:role.name, source:role.work, initial:role.name[0], img:refs[0]}, {
-          corner: refs.length ? refs.length + " 张" : "待配图",
+          corner: refs.length ? refs.length + " 张" : "未缓存",
           foot: role.bgm ? "Bangumi #" + role.bgm : "本地条目",
           extra: button(role.gender === "unknown" ? "核实角色" : "查看资料",
             () => roleDialog(role), "small mt")
@@ -1193,7 +1196,7 @@ function importView() {
   const startJob = async () => {
     if (!await confirmDialog({title:"导入《" + p.title + "》", lines:[
       "将逐一核实 " + p.total + " 个角色。所有已确认的女角色会进入抽取池和图鉴。",
-      "已有角色按 Bangumi ID 合并，保留本地多图。缺图时才尝试下载一张角色图。"
+      "已有角色按 Bangumi ID 合并，保留本地多图。导入只更新资料，首次抽中时才下载缺少的角色图。"
     ],confirm:"确认导入"})) return;
     try {
       state.job = await bridge.apiPost("import/start", {id:p.id});
@@ -1208,7 +1211,7 @@ function importView() {
       h("form",{class:"row",onsubmit:preview},input,
         h("button",{class:"btn primary",type:"submit",disabled:job.running || state.previewing},
           state.previewing ? "查询中…" : "预览作品")),
-      h("p",{class:"hint mt"},"包括主角、配角和闲角。性别未明确的角色暂不加入。没有配图的女角色也可抽取，先发送文字，后续可在角色库补图。")),
+      h("p",{class:"hint mt"},"包括主角、配角和闲角。性别未明确的角色暂不加入。优先使用本地图，首次抽到缺图角色时下载并缓存。无图或网络超时时保留抽取结果，先发送文字。")),
     p && h("div",{class:"panel"},
       secTitle(p.title,"#" + p.id),h("p",null,p.original + " · 共 " + p.total + " 个角色待核实"),
       button("导入全部女角色",startJob,"primary",{disabled:job.running || !p.total})),
@@ -1217,7 +1220,7 @@ function importView() {
       h("progress",{value:job.done,max:job.total || 1,style:{width:"100%"}}),
       h("p",null,job.done + " / " + job.total + " · 收录或更新 " + job.female + " 位 · 跳过男性 " +
         job.male + " 位 · 性别不明 " + job.unknown + " 位"),
-      job.missing?.length ? h("p",{class:"hint"},"待配图编号 " + job.missing.join("、")) : null,
+      job.missing?.length ? h("p",{class:"hint"},"未缓存编号 " + job.missing.join("、")) : null,
       job.failed?.length ? h("p",null,"导入失败编号 " + job.failed.join("、") + "。可重复导入重试。") : null,
       job.error && h("p",null,job.error),
       button("刷新进度",pollImport)),

@@ -88,7 +88,7 @@ class CatalogTest(unittest.TestCase):
             ]["img"]
             self.assertEqual(Path(snap.paths[ref]).read_bytes(), tiny_png(b"def"))
             self.assertEqual(len(snap.draw[storage.wife_key(ref)]), 3)
-            unknown = next(k for k in snap.items if k not in snap.draw)
+            unknown = snap.page("unknown","",1)["items"][0]["key"]
             cat.review(unknown, dict(id=1, gender="female", original="测试"))
             self.assertEqual(len(cat.snapshot().draw[storage.wife_key(ref)]), 4)
             with self.assertRaises(FileExistsError):
@@ -143,7 +143,7 @@ class ImportTest(WebCase):
         job = await self.ok("import/progress")
         self.assertEqual((job["female"], job["male"], job["unknown"]), (2, 1, 1))
         self.assertEqual(job["failed"], [5])
-        self.assertEqual(job["missing"], [4])
+        self.assertEqual(job["missing"], [1, 4])
         self.assertFalse(job["running"])
 
     async def test_import_and_local_priority(self):
@@ -153,7 +153,7 @@ class ImportTest(WebCase):
         await self.run_import(7)
         await self.run_import(7)
         await self.run_import(8)
-        self.assertEqual(FakeBangumi.downloads, ["cover"])
+        self.assertEqual(FakeBangumi.downloads, [])
         self.assertEqual(len(await self.plugin._wife_pool_keys()), 2)
         data = await self.ok("local", {"q": "测试作品8"})
         item = next(r for r in data["items"] if r["bgm"] == 1)

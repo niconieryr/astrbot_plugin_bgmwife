@@ -379,20 +379,24 @@ def plan_gallery_cleanup(profiles: dict, pool_keys) -> dict:
         "removed": 删除的记录数,
     }
     """
-    pool_keys = set(pool_keys)
-    by_name: dict[str, set] = {}
-    by_chara: dict[str, set] = {}
-    sources = set()
-    for key in pool_keys:
-        chara, source = split_wife_key(key)
-        by_name.setdefault(normalize_name(key), set()).add(key)
-        by_chara.setdefault(normalize_name(chara), set()).add(key)
-        if source:
-            sources.add(normalize_name(source))
-
     stale = sorted(
         {key for p in profiles.values() for key in p["wives"] if key not in pool_keys}
     )
+    by_name: dict[str, set] = {}
+    by_chara: dict[str, set] = {}
+    sources = set()
+    if stale:
+        names = {normalize_name(k) for k in stale}
+        characters = {normalize_name(split_wife_key(k)[0]) for k in stale}
+        for key in pool_keys:
+            chara, source = split_wife_key(key)
+            if normalize_name(key) in names:
+                by_name.setdefault(normalize_name(key), set()).add(key)
+            if normalize_name(chara) in characters:
+                by_chara.setdefault(normalize_name(chara), set()).add(key)
+            if source:
+                sources.add(normalize_name(source))
+
     rename, guessed, remove = {}, [], []
     for key in stale:
         chara, source = split_wife_key(key)

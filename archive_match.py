@@ -57,7 +57,7 @@ def aliases(box):
 
 
 def gender(s):
-    if s.casefold() in ("女", "女性", "♀", "雌", "female"):
+    if s.casefold() in ("女", "女性", "♀", "雌", "雌性", "母", "雌性单体", "雌性 100%", "female"):
         return "female"
     if s.casefold() in ("男", "男性", "♂", "雄", "male"):
         return "male"
