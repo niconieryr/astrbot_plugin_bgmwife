@@ -2,7 +2,7 @@ name: astrbot_plugin_bgmwife
 display_name: 二次元老婆 · Bangumi
 short_desc: Bangumi 全站女角色等概率抽取，优先本地多图，首次抽中按需缓存。
 desc: 基于 monbed 的二次元老婆 2.5.2，保留群聊玩法、图鉴与排行，支持角色多图和按作品批量导入。
-version: "2.8.0"
+version: "2.9.0"
 astrbot_version: ">=4.30.5"
 author: niconieryr
 repo: https://github.com/niconieryr/astrbot_plugin_bgmwife

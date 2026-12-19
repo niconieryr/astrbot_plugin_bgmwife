@@ -2035,6 +2035,57 @@ class SettingsTest(WebCase):
     async def save(self, values):
         return await self.call("settings/save", body={"values": values})
 
+    async def test_unlimited_changes_keep_usage_and_do_not_risk_reset(self):
+        settings = await self.ok("settings/save", body={"values": {"change_max_per_day": -1}})
+        self.assertEqual(settings["ranges"]["change_max_per_day"], [-1, None])
+        self.assertEqual(settings["values"]["change_max_per_day"], -1)
+        self.assertEqual(self.plugin.config["change_max_per_day"], -1)
+        self.plugin._init_config()
+        previous = storage.wife_key(POOL[0])
+        for _ in range(15):
+            await self.say("换老婆")
+            current = storage.wife_key(self.read_wives()["1001"]["img"])
+            self.assertNotEqual(current, previous)
+            previous = current
+        group = await self.ok("group", {"gid": GID})
+        self.assertEqual(group["limits"]["change"], -1)
+        self.assertEqual(group["usage"][0]["change"], 15)
+        replies, event = await self.say("重置换", roll=0.99)
+        self.assertIn("不限次数", replies[0])
+        self.assertEqual(event.bot.bans, [])
+        self.assertFalse(self.plugin.records["reset"].get(GID))
+        result = await self.call("reset", body={"category": "change", "gid": GID, "uid": "1001"})
+        self.assertEqual(result.status_code, 409)
+        await self.save({"change_max_per_day": 10})
+        replies, _ = await self.say("换老婆")
+        self.assertIn("已经换了10次", replies[0])
+        self.assertEqual(self.plugin.records["change"][GID]["1001"]["count"], 15)
+
+    async def test_change_zero_positive_and_unlimited_transitions(self):
+        await self.save({"change_max_per_day": 0})
+        replies, _ = await self.say("换老婆")
+        self.assertIn("已关闭", replies[0])
+        self.assertEqual(self.read_wives()["1001"]["img"], POOL[0])
+        await self.save({"change_max_per_day": 2})
+        await asyncio.gather(*(self.say("换老婆") for _ in range(5)))
+        self.assertEqual(self.plugin.records["change"][GID]["1001"]["count"], 2)
+        await self.save({"change_max_per_day": -1})
+        await self.say("换老婆")
+        self.assertEqual(self.plugin.records["change"][GID]["1001"]["count"], 3)
+        replies, _ = await self.say("换老婆", uid="1002")
+        self.assertEqual(replies, [self.plugin._say("change_no_wife", 昵称="群友1002")])
+
+    async def test_change_only_explicit_minus_one_is_unlimited(self):
+        for raw in (-2, -1.5, "-3", False, None):
+            self.plugin.config["change_max_per_day"] = raw
+            self.plugin._init_config()
+            self.assertNotEqual(self.plugin.change_max_per_day, -1)
+            data = await self.ok("settings")
+            self.assertEqual(data["values"]["change_max_per_day"], self.plugin.change_max_per_day)
+        self.plugin.config["change_max_per_day"] = "-1"
+        self.plugin._init_config()
+        self.assertEqual(self.plugin.change_max_per_day, -1)
+
     def test_groups_cover_every_option(self):
         """每个配置项都在设置页的某个分组里出现一次；有范围的都是数值配置"""
         keys = [key for _, group in panel.SETTING_GROUPS for key in group]

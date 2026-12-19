@@ -363,7 +363,7 @@ SETTING_RANGES = {
     "ntr_possibility": (0, 1),
     "ntr_streak_penalty": (0, 1),
     "revenge_multiplier": (0, MAX_NUMBER),
-    "change_max_per_day": (0, MAX_NUMBER),
+    "change_max_per_day": (-1, MAX_NUMBER),
     "swap_max_per_day": (0, MAX_NUMBER),
     "reset_max_uses_per_day": (0, MAX_NUMBER),
     "reset_success_rate": (0, 1),
@@ -483,6 +483,17 @@ def check_settings(schema: dict, values) -> dict:
     return checked
 
 
+def change_limit(raw):
+    """只有明确的 -1 表示不限次，避免把更小的无效值截断为 -1。"""
+    if isinstance(raw, bool):
+        return 3
+    try:
+        number = float(raw)
+        return -1 if number == -1 else max(0, min(MAX_NUMBER, int(number)))
+    except (TypeError, ValueError, OverflowError):
+        return 3
+
+
 def _loose_value(key: str, spec: dict, raw):
     """把已保存的配置值按插件读取配置时的宽松规则整理一遍
 
@@ -493,6 +504,8 @@ def _loose_value(key: str, spec: dict, raw):
     kind = spec.get("type")
     options = spec.get("options")
     default = spec.get("default")
+    if key == "change_max_per_day":
+        return change_limit(raw)
     if kind == "bool":
         return default if raw is None else bool(raw)
     if kind in ("int", "float"):

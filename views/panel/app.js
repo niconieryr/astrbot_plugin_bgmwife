@@ -753,7 +753,7 @@ function rankSection(group) {
 function usageSection(group) {
   const gid = group.gid;
   const resetButton = (row, category, label, what) =>
-    row[category] > 0
+    row[category] > 0 && (category !== "change" || group.limits.change > 0)
       ? button(
           label,
           async () => {
@@ -774,7 +774,11 @@ function usageSection(group) {
       "tr",
       null,
       h("td", null, row.name, h("span", { class: "uid" }, row.uid)),
-      USAGE.map(([kind]) => h("td", { class: "num" }, `${row[kind]} / ${group.limits[kind]}`)),
+      USAGE.map(([kind]) => {
+        const limit = group.limits[kind];
+        const label = kind === "change" && limit === -1 ? "不限" : limit;
+        return h("td", { class: "num" }, `${row[kind]} / ${label}`);
+      }),
       h(
         "td",
         null,

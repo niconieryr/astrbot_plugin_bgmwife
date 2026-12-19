@@ -203,7 +203,7 @@
         "description": "每天换老婆最大次数",
         "type": "int",
         "default": 3,
-        "hint": "每天最多更换老婆的次数"
+        "hint": "填 -1 可不限次换老婆，填 0 禁止更换，正整数为每人每天可更换的次数。"
     },
     "swap_max_per_day": {
         "description": "交换老婆功能每天可使用次数",
@@ -324,6 +324,18 @@
                 "type": "string",
                 "default": "{昵称}，你今天已经换了{上限}次老婆啦，明天再来吧~",
                 "hint": "占位符：{昵称}、{上限}"
+            },
+            "change_disabled": {
+                "description": "换老婆功能关闭",
+                "type": "string",
+                "default": "当前已关闭换老婆功能。",
+                "hint": "每天换老婆最大次数设为 0 时发送。"
+            },
+            "change_unlimited": {
+                "description": "不限次数时尝试重置换老婆",
+                "type": "string",
+                "default": "换老婆不限次数，无需重置。",
+                "hint": "每天换老婆最大次数设为 -1 时发送「重置换」的回复。"
             },
             "swap_limit": {
                 "description": "交换请求次数用完",

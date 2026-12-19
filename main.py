@@ -26,6 +26,7 @@ except ImportError:
 from .panel import (
     PANEL_THEMES,
     PanelError,
+    change_limit,
     check_settings,
     cleanup_report,
     cleanup_token,
@@ -246,7 +247,7 @@ class WifePlugin(LibraryMixin, Star):
         self.ntr_streak_penalty = self._conf_float("ntr_streak_penalty", 0.5, 0.0, 1.0)
         # 复仇成功率 = 牛老婆成功率 × 该倍率；0 表示关闭复仇
         self.revenge_multiplier = self._conf_float("revenge_multiplier", 2.0, 0.0)
-        self.change_max_per_day = self._conf_int("change_max_per_day", 3, 0)
+        self.change_max_per_day = change_limit(self.config.get("change_max_per_day"))
         self.swap_max_per_day = self._conf_int("swap_max_per_day", 2, 0)
         self.reset_max_uses_per_day = self._conf_int("reset_max_uses_per_day", 3, 0)
         self.reset_success_rate = self._conf_float("reset_success_rate", 0.30, 0.0, 1.0)
@@ -1393,12 +1394,13 @@ class WifePlugin(LibraryMixin, Star):
             rec = recs.get(uid, {"date": "", "count": 0})
 
             cfg = self.load_group_config(gid)
-            if rec["date"] == today and rec["count"] >= self.change_max_per_day:
+            limit = self.change_max_per_day
+            if limit == 0:
+                replies.append(event.plain_result(self._say("change_disabled")))
+            elif limit > 0 and rec["date"] == today and rec["count"] >= limit:
                 replies.append(
                     event.plain_result(
-                        self._say(
-                            "change_limit", 昵称=nick, 上限=self.change_max_per_day
-                        )
+                        self._say("change_limit", 昵称=nick, 上限=limit)
                     )
                 )
             elif not has_today_wife(cfg, uid, today):
@@ -1608,6 +1610,10 @@ class WifePlugin(LibraryMixin, Star):
 
     async def reset_change_wife(self, event: AstrMessageEvent):
         """重置换老婆次数"""
+        if self.change_max_per_day <= 0:
+            key = "change_unlimited" if self.change_max_per_day == -1 else "change_disabled"
+            yield event.plain_result(self._say(key))
+            return
         async for res in self._do_reset(event, "change", "换老婆", "换"):
             yield res
 
@@ -2320,6 +2326,8 @@ class WifePlugin(LibraryMixin, Star):
         uid = body.get("uid")
         if category not in RESET_LABELS:
             raise PanelError("仅支持重置牛老婆或换老婆的次数")
+        if category == "change" and self.change_max_per_day <= 0:
+            raise PanelError("当前没有可重置的换老婆限额", 409)
         async with self.get_group_lock(gid):
             grp = self.records[category].get(gid, {})
             if not isinstance(uid, str) or uid not in grp:
