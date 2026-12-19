@@ -591,10 +591,16 @@
             }
         }
     },
+    "archive_auto_sync": {
+        "type": "bool",
+        "description": "每周自动同步 Bangumi 全站女角色",
+        "hint": "首次启用时检查，之后每周三北京时间 08:00 检查。仅当归档有更新时下载并合并，单次下载约数百 MB。图片仍在首次抽中时获取。",
+        "default": false
+    },
     "bangumi_proxy": {
         "type": "string",
         "description": "Bangumi HTTP 代理",
-        "hint": "选填，仅用于查询作品、核实角色与下载角色图。留空直连。",
+        "hint": "选填，用于查询作品、核实角色、下载角色图和同步官方归档。留空直连。",
         "default": ""
     }
 }

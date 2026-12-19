@@ -186,6 +186,11 @@ class Catalog:
                 (info.get("id"), encode(info), key),
             )
 
+    def archive_report(self):
+        with self.connect() as c:
+            row = c.execute("SELECT report FROM archive_info WHERE name='latest'").fetchone()
+            return json.loads(row[0]) if row else {}
+
     def snapshot(self):
         # Keep descriptions, aliases and credits on disk even for a six-figure catalog.
         snap = Snapshot(self)

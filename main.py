@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .catalog import Catalog, delivery_bytes
 from .library import LibraryMixin
+from .weekly import WeeklyArchive
 
 from astrbot.api import logger, AstrBotConfig
 from astrbot.api.star import Star, Context, StarTools
@@ -200,6 +201,7 @@ class WifePlugin(LibraryMixin, Star):
         # {群: (预览过的清理方案, 预览的时间)}，见 clean_gallery
         self._cleanup_previews = {}
         self._daily_cleanup_task = None
+        self.weekly = None
         self._refresh_lock = asyncio.Lock()
         self._cover_slots = asyncio.Semaphore(3)
         self._cover_tasks = {}
@@ -209,7 +211,7 @@ class WifePlugin(LibraryMixin, Star):
         self._register_web_apis()
 
     async def initialize(self):
-        """插件加载完成后准备数据，并启动每天零点的清理任务
+        """插件加载完成后准备数据，启动每天零点的清理任务和可选的归档同步
 
         放在这里而不是 __init__：加载流程在实例化之后还有别的步骤，
         中途失败的话，__init__ 里启动的任务没有人来取消。
@@ -217,6 +219,7 @@ class WifePlugin(LibraryMixin, Star):
         await self._ensure_ready()
         if self._daily_cleanup_task is None or self._daily_cleanup_task.done():
             self._daily_cleanup_task = asyncio.create_task(self._daily_cleanup_loop())
+        await self.weekly.configure()
 
     async def _ensure_ready(self):
         """准备好数据目录并读入数据，只做一次
@@ -381,6 +384,7 @@ class WifePlugin(LibraryMixin, Star):
         os.makedirs(self.config_dir, exist_ok=True)
         self.catalog = Catalog(plugin_dir)
         self._install_snapshot(self.catalog.snapshot())
+        self.weekly = WeeklyArchive(self)
         os.makedirs(self.profile_dir, exist_ok=True)
         # 图片模式用的老婆缩略图缓存，可以随时整个删除，会按需重新生成
         self.thumbs = ThumbnailStore(os.path.join(plugin_dir, "thumb"))
@@ -2225,6 +2229,8 @@ class WifePlugin(LibraryMixin, Star):
                     self.config[key] = value
             raise
         self._init_config()
+        if "archive_auto_sync" in updates and not self._closed:
+            await self.weekly.configure()
         logger.info(
             f"WebUI 面板（{self._web_user()}）修改了插件设置：{'、'.join(updates)}"
         )
@@ -2470,6 +2476,8 @@ class WifePlugin(LibraryMixin, Star):
     async def terminate(self):
         """停用后不接受新请求，终止本次导入，已写入角色会保留。"""
         self._closed = True
+        if self.weekly:
+            await self.weekly.stop()
         tasks = list(self._cover_tasks.values())
         for task in tasks:
             task.cancel()

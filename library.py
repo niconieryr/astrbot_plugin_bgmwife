@@ -80,6 +80,7 @@ class LibraryMixin:
             request.query.get("q", "")[:80],
             request.query.get("page", 1, type=int),
         )
+        result["weekly"] = self.weekly.status()
         return json_response(result)
 
     async def web_review(self):

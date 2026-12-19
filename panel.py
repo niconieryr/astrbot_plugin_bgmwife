@@ -345,7 +345,7 @@ SETTING_GROUPS = (
             "clash_notice",
         ),
     ),
-    ("Bangumi", ("bangumi_proxy",)),
+    ("Bangumi", ("archive_auto_sync", "bangumi_proxy")),
     ("回复文案", ("reply_texts",)),
     ("提示文案", ("hint_texts",)),
 )

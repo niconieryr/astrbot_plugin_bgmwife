@@ -9,7 +9,7 @@ import aiohttp
 
 from .catalog import MAX_BYTES
 
-UA = "niconieryr/astrbot_plugin_bgmwife/2.7.0 (https://github.com/niconieryr/astrbot_plugin_bgmwife)"
+UA = "niconieryr/astrbot_plugin_bgmwife/2.8.0 (https://github.com/niconieryr/astrbot_plugin_bgmwife)"
 
 
 def parse_id(value, kind="subject"):

@@ -1082,6 +1082,11 @@ function localView() {
       page?.archive?.archive_female && h("p", {class:"hint"}, "Bangumi 归档 " +
         (page.archive.archive.match(/\d{4}-\d{2}-\d{2}/)?.[0] || page.archive.archive) +
         " · " + page.archive.archive_female + " 位女角色，另保留已核实的本地角色。"),
+      page?.weekly && h("p", {class:"hint"}, page.weekly.enabled
+        ? ["每周三 08:00 自动同步（北京时间）", page.weekly.result,
+            page.weekly.checked && "上次检查 " + page.weekly.checked,
+            page.weekly.next_check && "下次检查 " + page.weekly.next_check].filter(Boolean).join(" · ")
+        : "每周自动同步未开启，可在「设置 → Bangumi」中启用。"),
       h("div", {class:"row"}, tabs.map(([id, label]) => button(
         label + " " + (counts[id] || 0), () => {
           state.gender = id;
@@ -1501,6 +1506,10 @@ async function saveSettings() {
   state.busy = true;
   try {
     state.settings = await bridge.apiPost("settings/save", { values: state.draft });
+    if ("archive_auto_sync" in state.draft) {
+      ++localSeq;
+      state.local = null;
+    }
     state.draft = {};
     toast("设置已保存并生效");
   } catch (error) {
